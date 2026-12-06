@@ -6,14 +6,26 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class Clock:
+    """Knows the bot's default time zone and can answer for any user time zone."""
+
     def __init__(self, tz_name: str = "Europe/Moscow"):
+        self.tz: tzinfo = self._load(tz_name) or timezone.utc   # tzdata missing -> UTC
+        self.default_name = tz_name
+
+    @staticmethod
+    def _load(name: str | None) -> tzinfo | None:
+        if not name:
+            return None
         try:
-            self.tz: tzinfo = ZoneInfo(tz_name)
-        except ZoneInfoNotFoundError:  # tzdata missing (e.g. minimal Windows) -> UTC
-            self.tz = timezone.utc
+            return ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError):
+            return None
 
-    def now(self) -> datetime:
-        return datetime.now(self.tz)
+    def zone(self, tz_name: str | None = None) -> tzinfo:
+        return self._load(tz_name) or self.tz
 
-    def today(self) -> date:
-        return self.now().date()
+    def now(self, tz_name: str | None = None) -> datetime:
+        return datetime.now(self.zone(tz_name))
+
+    def today(self, tz_name: str | None = None) -> date:
+        return self.now(tz_name).date()

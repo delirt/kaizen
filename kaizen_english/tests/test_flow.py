@@ -23,15 +23,20 @@ UID = 42
 
 
 class FakeClock:
+    """Fixed moment: 19:30 UTC on a movable date. A tz name converts it to that zone's local time."""
+    default_name = "UTC"
+
     def __init__(self, today: date):
         self._today = today
 
-    def today(self) -> date:
-        return self._today
-
-    def now(self):
+    def now(self, tz_name=None):
         from datetime import datetime, timezone
-        return datetime.combine(self._today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=19, minute=30)
+        from zoneinfo import ZoneInfo
+        utc = datetime.combine(self._today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=19, minute=30)
+        return utc.astimezone(ZoneInfo(tz_name)) if tz_name else utc
+
+    def today(self, tz_name=None) -> date:
+        return self.now(tz_name).date()
 
     def advance(self, days=1):
         self._today += timedelta(days=days)
@@ -473,8 +478,9 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(done_resp.send[0].text, texts.DAILY_DONE)
         offer = done_resp.send[1]
         self.assertIn("напоминания", offer.text)
-        self.assertIn("set:onb:19:00", [b.data for b in e.buttons(offer)])
-        r = e.L.handle_setting(UID, "onb", "19:00")
+        self.assertIn("set:onbtz:Europe/Moscow", [b.data for b in e.buttons(offer)])   # step 1: time zone
+        e.L.handle_setting(UID, "onbtz", "Europe/Moscow")
+        r = e.L.handle_setting(UID, "onb", "19:00")                                    # step 2: time
         s = e.repo.get_settings(UID)
         self.assertEqual((s["notify_enabled"], s["notify_time"]), (1, "19:00"))
         self.assertIn("19:00", r.edit.text)
@@ -523,7 +529,9 @@ class FeedbackStatsTests(unittest.TestCase):
         self.assertIsNone(e.L.accept_feedback_text(UID, "second message"))   # one text per review
         self.assertIn("Очень удобно", e.L.feedback_admin_notice(UID).text)
         self.assertIn("можно цитировать", e.L.feedbacks_screen().text)
-        self.assertNotIn(str(UID), e.L.feedbacks_screen().text)              # no user ids shown
+        listing = e.L.feedbacks_screen().text
+        self.assertIn("User (@u)", listing)                                  # the OWNER sees who wrote it
+        self.assertNotIn(str(UID), listing)                                  # but never raw Telegram ids
 
     def test_feedback_skip_and_expiry(self):
         e = self.e
@@ -555,6 +563,56 @@ class FeedbackStatsTests(unittest.TestCase):
         self.assertIsNotNone(e.repo.latest_feedback(UID))
 
 
+class TimeZoneTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.e = Env(os.path.join(self.tmp.name, "k.db"))     # fake "now" = 19:30 UTC on 2026-03-02
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_each_user_has_own_local_day(self):
+        e = self.e
+        self.assertEqual(e.L._today(UID), date(2026, 3, 2))                  # default zone (UTC in tests)
+        e.L.handle_setting(UID, "tz", "Asia/Vladivostok")                    # UTC+10 -> already 05:30 next day
+        self.assertEqual(e.L._today(UID), date(2026, 3, 3))
+        e.pick_level()
+        daily = e.repo.get_daily(UID, date(2026, 3, 3))
+        self.assertIsNotNone(daily)                                          # lesson belongs to the LOCAL day
+
+    def test_reminder_fires_at_users_local_time(self):
+        e = self.e
+        e.L.handle_setting(UID, "tz", "America/New_York")                    # 19:30 UTC = 14:30 in New York (EST)
+        e.repo.update_settings(UID, notify_enabled=1, notify_time="19:00")
+        self.assertEqual(e.L.users_to_remind(), [])                          # 19:00 local has not come yet
+        e.repo.update_settings(UID, notify_time="12:00")
+        self.assertEqual(e.L.users_to_remind(), [UID])                       # 12:00 local passed 2.5 h ago
+        e.L.mark_reminded(UID)
+        self.assertEqual(e.L.users_to_remind(), [])
+        e.repo.update_settings(UID, timezone=None, notify_time="19:00", last_notified_date=None)
+        self.assertEqual(e.L.users_to_remind(), [UID])                       # default zone: 19:30 >= 19:00
+
+    def test_onboarding_offer_asks_timezone_then_time(self):
+        e = self.e
+        offer = e.L.notify_offer_screen()
+        self.assertTrue(any(b.data == "set:onbtz:Asia/Vladivostok" for b in e.buttons(offer)))
+        r = e.L.handle_setting(UID, "onbtz", "Asia/Vladivostok")
+        self.assertIn("Владивосток", r.edit.text)
+        self.assertIn("set:onb:19:00", [b.data for b in e.buttons(r.edit)])
+        r = e.L.handle_setting(UID, "onb", "19:00")
+        s = e.repo.get_settings(UID)
+        self.assertEqual((s["timezone"], s["notify_enabled"], s["notify_time"]), ("Asia/Vladivostok", 1, "19:00"))
+
+    def test_bad_timezone_rejected_and_labels(self):
+        e = self.e
+        e.L.handle_setting(UID, "tz", "Not/AZone")
+        self.assertIsNone(e.repo.get_settings(UID)["timezone"])
+        self.assertEqual(e.L.tz_label("Europe/Moscow"), "Москва (UTC+3)")
+        self.assertEqual(e.L.tz_label("Asia/Kolkata"), "Asia/Kolkata (UTC+5:30)")
+        for data in (b.data for b in e.buttons(e.L.timezone_screen("set:tz:", "x"))):
+            self.assertLessEqual(len(data.encode()), 64)                     # Telegram callback limit
+
+
 class DatabaseTests(unittest.TestCase):
     def test_migrations_idempotent_and_keep_data(self):
         with tempfile.TemporaryDirectory() as d:
@@ -564,7 +622,7 @@ class DatabaseTests(unittest.TestCase):
             e.db.close()
             db = Database(path)
             db.migrate()
-            self.assertEqual(db.schema_version(), 3)
+            self.assertEqual(db.schema_version(), 4)
             self.assertEqual(Repository(db).get_user(UID)["level"], "A2")
 
 

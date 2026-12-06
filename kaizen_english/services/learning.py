@@ -30,6 +30,19 @@ def _cb(act_id: int, rev: int, op: str) -> str:
     return f"a:{act_id}:{rev}:{op}"
 
 
+# (IANA name, label) offered in the time-zone menu. The UTC offset is added automatically.
+TIMEZONES = [
+    ("Europe/Kaliningrad", "Калининград"), ("Europe/Moscow", "Москва"), ("Europe/Samara", "Самара"),
+    ("Asia/Yekaterinburg", "Екатеринбург"), ("Asia/Omsk", "Омск"), ("Asia/Krasnoyarsk", "Красноярск"),
+    ("Asia/Irkutsk", "Иркутск"), ("Asia/Yakutsk", "Якутск"), ("Asia/Vladivostok", "Владивосток"),
+    ("Asia/Magadan", "Магадан"), ("Asia/Kamchatka", "Камчатка"), ("Europe/Kyiv", "Киев"),
+    ("Europe/Minsk", "Минск"), ("Asia/Almaty", "Алматы"), ("Asia/Tashkent", "Ташкент"),
+    ("Asia/Baku", "Баку"), ("Asia/Tbilisi", "Тбилиси"), ("Asia/Yerevan", "Ереван"),
+    ("Europe/Berlin", "Берлин"), ("Europe/London", "Лондон"), ("America/New_York", "Нью-Йорк"),
+]
+TZ_LABELS = dict(TIMEZONES)
+
+
 class Learning:
     def __init__(self, repo: Repository, clock: Clock, config: Config, rng: random.Random | None = None):
         self.repo = repo
@@ -43,6 +56,22 @@ class Learning:
         if user["state"] == "new" and user["level"]:
             self.repo.update_user(user_id, state="idle")
         return user
+
+    def _tz_name(self, user_id: int) -> str | None:
+        return self.repo.get_settings(user_id).get("timezone")
+
+    def _today(self, user_id: int):
+        """The user's LOCAL date (their time zone, else the bot default)."""
+        return self.clock.today(self._tz_name(user_id))
+
+    def tz_label(self, tz_name: str | None) -> str:
+        """e.g. 'Москва (UTC+3)'; the bot default is shown when the user has not chosen one."""
+        name = tz_name or self.clock.default_name
+        offset = self.clock.now(name).utcoffset()
+        total = int(offset.total_seconds() // 60) if offset else 0
+        sign, hours, minutes = ("+" if total >= 0 else "-"), abs(total) // 60, abs(total) % 60
+        utc = f"UTC{sign}{hours}" + (f":{minutes:02d}" if minutes else "")
+        return f"{TZ_LABELS.get(name, name)} ({utc})"
 
     def _user(self, user_id: int) -> dict[str, Any]:
         user = self.repo.get_user(user_id)
@@ -62,7 +91,7 @@ class Learning:
 
     def _home_rows(self, user_id: int) -> list[list[Btn]]:
         """Buttons depend on the saved state, so irrelevant ones never appear."""
-        today = self.clock.today()
+        today = self._today(user_id)
         user = self._user(user_id)
         daily = self.repo.get_daily(user_id, today)
         rows: list[list[Btn]] = []
@@ -100,7 +129,7 @@ class Learning:
         user = self._user(user_id)
         if not user["level"]:
             return Response(send=[self.level_screen(onboarding=True)])
-        today = self.clock.today()
+        today = self._today(user_id)
         act = self.repo.get_daily(user_id, today)
         if act is None:
             self.repo.abandon_active(user_id, "daily", before_day=today)
@@ -158,7 +187,7 @@ class Learning:
 
     # ====================================================================== manual review
     def start_review(self, user_id: int) -> Response:
-        today = self.clock.today()
+        today = self._today(user_id)
         due = [r for r in self.repo.due_words(user_id, today, self.cfg.review_max)
                if content.get_word(r["word_id"])]
         if not due:
@@ -178,7 +207,7 @@ class Learning:
 
     # ====================================================================== extra practice
     def start_practice(self, user_id: int) -> Response:
-        today = self.clock.today()
+        today = self._today(user_id)
         daily = self.repo.get_daily(user_id, today)
         if daily is None or daily["status"] != "done":
             label = "▶️ Продолжить" if daily else "▶️ Начать"
@@ -362,7 +391,7 @@ class Learning:
     def _record(self, user_id: int, act: dict, item: dict, correct: bool) -> None:
         """Persist the outcome of an exercise exactly once (first attempt decides)."""
         st = act["state"]
-        today = self.clock.today()
+        today = self._today(user_id)
         wid, kind, ex_type = item["word"], item["kind"], item["ex_type"]
         if kind != "retry":
             st["total"] += 1
@@ -397,7 +426,7 @@ class Learning:
         st = act["state"]
         st["pos"] = len(st["items"])
         self._commit(act, st, status="done")
-        today = self.clock.today()
+        today = self._today(user_id)
         if act["kind"] == "daily":
             self.repo.update_user(user_id, last_learning_date=today.isoformat(), state="idle")
             text = texts.DAILY_DONE
@@ -419,7 +448,7 @@ class Learning:
 
     # ====================================================================== progress
     def progress_screen(self, user_id: int) -> Screen:
-        today = self.clock.today()
+        today = self._today(user_id)
         stats = self.repo.stats(user_id, today, today - timedelta(days=6))
         streak = srs.streak(self.repo.completed_days(user_id), today)
         rows = []
@@ -464,25 +493,48 @@ class Learning:
         text = ("⚙️ <b>Настройки</b>\n\n"
                 f"🎚 Уровень: <b>{e(user['level'] or 'не выбран')}</b>\n"
                 f"📅 Слов в день: <b>{target}</b> (изменение вступит в силу со следующего урока)\n"
-                f"🔔 Напоминания: <b>{notify}</b>, время <b>{s['notify_time']}</b>")
+                f"🌍 Часовой пояс: <b>{e(self.tz_label(s.get('timezone')))}</b>\n"
+                f"🔔 Напоминания: <b>{notify}</b>, время <b>{s['notify_time']}</b> (по твоему часовому поясу)")
         rows = [
             [Btn("🎚 Сменить уровень", "set:level:")],
             [Btn(("✅ " if target == n else "") + f"{n} слова в день", f"set:target:{n}") for n in (2, 3)],
             [Btn("🔕 Выключить напоминания" if s["notify_enabled"] else "🔔 Включить напоминания", "set:notif:toggle"),
              Btn("⏰ Время", "set:timemenu:")],
+            [Btn("🌍 Часовой пояс", "set:tzmenu:")],
             [Btn("🎓 Режим IELTS (скоро)", "set:ielts:")],
             [Btn("⬅️ Назад", "m:home")],
         ]
         return Screen(text, rows)
 
     def notify_offer_screen(self) -> Screen:
-        """Shown once, right after the first finished lesson."""
-        rows = [[Btn(t, f"set:onb:{t}") for t in NOTIFY_TIMES[i:i + 3]] for i in range(0, len(NOTIFY_TIMES), 3)]
-        rows.append([Btn("Не нужно", "set:onb:no")])
-        return Screen("🔔 <b>Хочешь напоминания?</b>\n\nВыбери удобное время — я буду напоминать об уроке "
-                      "раз в день, и только если он ещё не пройден. Это можно изменить в /settings.", rows)
+        """Shown once, right after the first finished lesson: time zone first, then the time."""
+        return self.timezone_screen(
+            "set:onbtz:",
+            "🔔 <b>Хочешь напоминания?</b>\n\nЯ буду напоминать об уроке раз в день, и только если он ещё не пройден. "
+            "Для начала выбери свой часовой пояс (в какой стране или городе ты живёшь):", with_no=True)
+
+    def timezone_screen(self, callback_prefix: str, text: str, with_no: bool = False) -> Screen:
+        btns = [Btn(self.tz_label(name), f"{callback_prefix}{name}") for name, _ in TIMEZONES]
+        rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+        rows.append([Btn("Не нужно", "set:onb:no")] if with_no else [Btn("⬅️ Назад", "set:home:")])
+        return Screen(text, rows)
+
+    def _time_screen(self, user_id: int, callback_prefix: str, back: list[Btn]) -> Screen:
+        label = self.tz_label(self._tz_name(user_id))
+        rows = [[Btn(t, f"{callback_prefix}{t}") for t in NOTIFY_TIMES[i:i + 3]] for i in range(0, len(NOTIFY_TIMES), 3)]
+        rows.append(back)
+        return Screen(f"⏰ Во сколько напоминать об уроке?\n🌍 Часовой пояс: <b>{e(label)}</b>", rows)
 
     def handle_setting(self, user_id: int, key: str, value: str) -> Response:
+        if key == "tzmenu":
+            return Response(edit=self.timezone_screen("set:tz:", "🌍 Выбери свой часовой пояс — по нему бот считает "
+                                                                 "новый день и время напоминаний:"))
+        if key == "tz" and value in TZ_LABELS:
+            self.repo.update_settings(user_id, timezone=value)
+            return Response(edit=self.settings_screen(user_id), toast=f"Часовой пояс: {TZ_LABELS[value]}")
+        if key == "onbtz" and value in TZ_LABELS:           # reminder offer, step 2: time
+            self.repo.update_settings(user_id, timezone=value)
+            return Response(edit=self._time_screen(user_id, "set:onb:", [Btn("Не нужно", "set:onb:no")]))
         if key == "onb":
             if value == "no":
                 self.repo.update_settings(user_id, notify_enabled=0)
@@ -502,9 +554,7 @@ class Learning:
             self.repo.update_settings(user_id, notify_enabled=0 if s["notify_enabled"] else 1)
             return Response(edit=self.settings_screen(user_id), toast="Сохранено ✅")
         if key == "timemenu":
-            rows = [[Btn(t, f"set:time:{t}") for t in NOTIFY_TIMES[i:i + 3]] for i in range(0, len(NOTIFY_TIMES), 3)]
-            rows.append([Btn("⬅️ Назад", "set:home:")])
-            return Response(edit=Screen("⏰ Когда напоминать об уроке? (время — по часовому поясу бота)", rows))
+            return Response(edit=self._time_screen(user_id, "set:time:", [Btn("⬅️ Назад", "set:home:")]))
         if key == "time" and len(value) == 5 and value in NOTIFY_TIMES:
             self.repo.update_settings(user_id, notify_time=value, notify_enabled=1)
             return Response(edit=self.settings_screen(user_id), toast=f"Напомню в {value} ✅")
@@ -516,16 +566,19 @@ class Learning:
 
     # ====================================================================== notifications
     def users_to_remind(self) -> list[int]:
-        """Opted-in users whose reminder time has come (within a window), lesson not finished, not yet reminded today."""
-        now = self.clock.now()
-        today = now.date()
+        """Opted-in users whose reminder time has come in THEIR time zone (within a window),
+        whose lesson is not finished and who were not reminded yet today."""
         result = []
-        for cand in self.repo.notification_candidates(today.isoformat()):
+        for cand in self.repo.notification_candidates():
+            now = self.clock.now(cand["timezone"])
+            today = now.date()
+            if cand["last_notified_date"] == today.isoformat():
+                continue
             try:
                 hh, mm = map(int, cand["notify_time"].split(":"))
             except ValueError:
                 continue
-            scheduled = datetime.combine(today, datetime.min.time(), tzinfo=now.tzinfo).replace(hour=hh, minute=mm)
+            scheduled = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
             if not scheduled <= now <= scheduled + timedelta(hours=self.cfg.notify_window_hours):
                 continue
             daily = self.repo.get_daily(cand["user_id"], today)
@@ -536,13 +589,13 @@ class Learning:
         return result
 
     def reminder_screen(self, user_id: int) -> Screen:
-        daily = self.repo.get_daily(user_id, self.clock.today())
+        daily = self.repo.get_daily(user_id, self._today(user_id))
         label = "▶️ Продолжить" if daily else "▶️ Начать"
         return Screen("⏰ Время для маленького шага! Твой урок на сегодня ждёт — это всего около 5 минут 🌱",
                       [[Btn(label, "m:today")]])
 
     def mark_reminded(self, user_id: int) -> None:
-        self.repo.update_settings(user_id, last_notified_date=self.clock.today().isoformat())
+        self.repo.update_settings(user_id, last_notified_date=self._today(user_id).isoformat())
 
     def disable_notifications(self, user_id: int) -> None:
         self.repo.update_settings(user_id, notify_enabled=0)
@@ -552,7 +605,8 @@ class Learning:
 
     def feedback_prompt(self) -> Screen:
         rows = [[Btn("⭐" * n if n < 3 else f"{n} ⭐", f"fb:{n}") for n in range(1, 6)]]
-        return Screen("💬 <b>Как тебе Kaizen English?</b>\n\nОцени бота от 1 до 5 — это поможет сделать его лучше.", rows)
+        return Screen("💬 <b>Как тебе Kaizen English?</b>\n\nОцени бота от 1 до 5 — это поможет сделать его лучше. "
+                      "Автор бота увидит твою оценку и имя в Telegram; публично отзыв покажут только с твоего разрешения и без имени.", rows)
 
     def handle_feedback(self, user_id: int, action: str, value: str = "") -> Response:
         """Buttons of the /feedback flow: rating -> optional text -> permission to quote."""
@@ -587,9 +641,16 @@ class Learning:
             "Спасибо, записала! 🙏\n\nМожно ли показывать твой отзыв (без имени) в описании проекта?",
             [[Btn("Да, можно", "fb:pub:1"), Btn("Нет, только автору", "fb:pub:0")]])])
 
+    @staticmethod
+    def _author(first_name: str | None, username: str | None) -> str:
+        name = e(first_name or "без имени")
+        return f"{name} (@{e(username)})" if username else name
+
     def feedback_admin_notice(self, user_id: int) -> Screen:
         row = self.repo.latest_feedback(user_id)
-        return Screen(f"📝 <b>Новый отзыв</b> — {row['rating']} ⭐\n\n{e(row['text'] or '')}")
+        user = self.repo.get_user(user_id) or {}
+        who = self._author(user.get("first_name"), user.get("username"))
+        return Screen(f"📝 <b>Новый отзыв</b> — {row['rating']} ⭐ от {who}\n\n{e(row['text'] or '')}")
 
     # ====================================================================== owner-only
     def is_admin(self, user_id: int) -> bool:
@@ -620,12 +681,17 @@ class Learning:
             lines.append("⭐ Отзывов пока нет")
         return Screen("\n".join(lines))
 
-    def feedbacks_screen(self, limit: int = 10) -> Screen:
+    def feedbacks_screen(self, limit: int = 15) -> Screen:
+        """Owner-only list: who left which rating/text, and whether the text may be quoted publicly."""
         rows = self.repo.recent_feedback(limit)
         if not rows:
-            return Screen("Отзывов с текстом пока нет.")
-        parts = [f"📝 <b>Последние отзывы</b> (без имён)\n"]
+            return Screen("Отзывов пока нет.")
+        parts = ["📝 <b>Последние отзывы</b> (видно только вам)\n"]
         for r in rows:
-            mark = "✅ можно цитировать" if r["public_ok"] else "🔒 только для вас"
-            parts.append(f"{r['rating']} ⭐ · {r['created_at'][:10]} · {mark}\n{e(r['text'])}\n")
+            mark = "✅ можно цитировать без имени" if r["public_ok"] else "🔒 не для публикации"
+            if r["text"] is None:
+                mark = "только оценка"
+            body = f"\n{e(r['text'])}" if r["text"] else ""
+            parts.append(f"{r['rating']} ⭐ · {self._author(r['first_name'], r['username'])} · "
+                         f"{r['created_at'][:10]} · {mark}{body}\n")
         return Screen("\n".join(parts))

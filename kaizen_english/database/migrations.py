@@ -83,4 +83,11 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX idx_feedback_user ON feedback(user_id, id);
         """,
     ),
+    (
+        4,
+        """
+        -- IANA time zone chosen by the user (e.g. 'Asia/Vladivostok'); NULL = the bot's default zone.
+        ALTER TABLE user_settings ADD COLUMN timezone TEXT;
+        """,
+    ),
 ]

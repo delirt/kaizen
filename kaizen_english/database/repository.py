@@ -8,7 +8,7 @@ from typing import Any
 from database.db import Database
 
 SETTINGS_FIELDS = {"daily_target", "notify_enabled", "notify_time", "last_notified_date", "mode",
-                   "notify_prompted"}
+                   "notify_prompted", "timezone"}
 WORD_FIELDS = (
     "status", "first_learned", "last_review", "next_review", "correct_count",
     "incorrect_count", "stage", "reviewed_ok", "last_ex_type",
@@ -59,14 +59,12 @@ class Repository:
         cols = ", ".join(f"{k}=?" for k in fields)
         self.db.execute(f"UPDATE user_settings SET {cols} WHERE user_id=?", (*fields.values(), user_id))
 
-    def notification_candidates(self, today: str) -> list[dict[str, Any]]:
+    def notification_candidates(self) -> list[dict[str, Any]]:
+        """Everyone with reminders on; the per-user local date/time check is done by the service."""
         return self.db.fetchall(
-            """SELECT u.user_id, s.notify_time, s.daily_target
+            """SELECT u.user_id, s.notify_time, s.last_notified_date, s.timezone
                FROM users u JOIN user_settings s ON s.user_id = u.user_id
-               WHERE s.notify_enabled = 1
-                 AND (s.last_notified_date IS NULL OR s.last_notified_date <> ?)""",
-            (today,),
-        )
+               WHERE s.notify_enabled = 1""")
 
     # ---- vocabulary progress ---------------------------------------------
     def get_word(self, user_id: int, word_id: str) -> dict[str, Any] | None:
@@ -192,9 +190,11 @@ class Repository:
         self.db.execute(f"UPDATE feedback SET {cols} WHERE id=?", (*fields.values(), feedback_id))
 
     def recent_feedback(self, limit: int) -> list[dict[str, Any]]:
+        """Latest reviews (with or without text) and who wrote them — for the bot owner only."""
         return self.db.fetchall(
-            "SELECT id, created_at, rating, text, public_ok FROM feedback"
-            " WHERE text IS NOT NULL ORDER BY id DESC LIMIT ?", (limit,))
+            """SELECT f.id, f.created_at, f.rating, f.text, f.public_ok, u.first_name, u.username
+               FROM feedback f JOIN users u ON u.user_id = f.user_id
+               ORDER BY f.id DESC LIMIT ?""", (limit,))
 
     def overall_stats(self, today: date, week_start: date) -> dict[str, Any]:
         """Aggregated numbers for the bot owner (no personal data)."""
