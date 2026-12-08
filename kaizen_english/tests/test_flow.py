@@ -114,6 +114,7 @@ class Env:
                 screen = self.last(r)
             r = self.press(screen, "nx")
             if r.send and not any(b.data.startswith("a:") for b in self.buttons(r.send[0])):
+                self.last_resp = r
                 return r.send[0]                         # completion screen
             screen = r.send[0]
 
@@ -613,6 +614,85 @@ class TimeZoneTests(unittest.TestCase):
             self.assertLessEqual(len(data.encode()), 64)                     # Telegram callback limit
 
 
+class ReminderNudgeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.e = Env(os.path.join(self.tmp.name, "k.db"))
+        self.e.pick_level()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_second_offer_after_third_lesson_then_never(self):
+        e = self.e
+        e.play_daily()                                              # lesson 1: first offer
+        e.L.handle_setting(UID, "onb", "no")
+        for _ in range(2):                                          # lessons 2 and 3
+            e.clock.advance(1)
+            e.play_daily()
+            if len(e.repo.completed_days(UID)) < 3:
+                self.assertEqual(len(e.last_resp.send), 1)          # no offer yet
+        self.assertEqual(len(e.last_resp.send), 2)                  # 3rd lesson: offer
+        self.assertIn("3 урока", e.last_resp.send[1].text)
+        self.assertEqual(e.repo.get_settings(UID)["notify_prompted"], 2)
+        e.clock.advance(1)
+        e.play_daily()
+        self.assertEqual(len(e.last_resp.send), 1)                  # never a third time
+
+    def test_no_second_offer_if_reminders_enabled(self):
+        e = self.e
+        e.play_daily()
+        e.L.handle_setting(UID, "onbtz", "Europe/Moscow")
+        e.L.handle_setting(UID, "onb", "19:00")
+        for _ in range(3):
+            e.clock.advance(1)
+            e.play_daily()
+            self.assertEqual(len(e.last_resp.send), 1)
+
+    def test_return_nudge_rules(self):
+        e = self.e
+        self.assertIsNone(e.L.return_nudge(UID))                    # nothing finished yet
+        e.play_daily()
+        e.clock.advance(2)
+        self.assertIsNone(e.L.return_nudge(UID))                    # gap 2 days: too early
+        e.clock.advance(1)
+        nudge = e.L.return_nudge(UID)                               # gap 3 days
+        self.assertIsNotNone(nudge)
+        self.assertIn("3 дн", nudge.text)
+        self.assertIn("set:remind:", [b.data for b in e.buttons(nudge)])
+        self.assertIsNone(e.L.return_nudge(UID))                    # not repeated right away
+        e.clock.advance(6)
+        self.assertIsNone(e.L.return_nudge(UID))                    # still within a week
+        e.clock.advance(1)
+        self.assertIsNotNone(e.L.return_nudge(UID))                 # a week later: once more
+
+    def test_nudge_silent_when_reminders_on(self):
+        e = self.e
+        e.play_daily()
+        e.repo.update_settings(UID, notify_enabled=1, notify_time="19:00")
+        e.clock.advance(5)
+        self.assertIsNone(e.L.return_nudge(UID))
+
+    def test_nudge_shown_with_new_lesson_and_remind_flow(self):
+        e = self.e
+        e.play_daily()
+        e.clock.advance(4)
+        resp = e.L.start_daily(UID)
+        self.assertEqual(len(resp.send), 2)                         # lesson card + nudge
+        self.assertIn("4 дн", resp.send[1].text)
+        r = e.L.handle_setting(UID, "remind", "")
+        self.assertTrue(any(b.data.startswith("set:onbtz:") for b in e.buttons(r.edit)))   # tz unknown -> ask
+        e.L.handle_setting(UID, "onbtz", "Europe/Moscow")
+        r = e.L.handle_setting(UID, "onb", "19:00")
+        self.assertEqual(e.repo.get_settings(UID)["notify_enabled"], 1)
+
+    def test_remind_skips_timezone_step_if_known(self):
+        e = self.e
+        e.L.handle_setting(UID, "tz", "Europe/Moscow")
+        r = e.L.handle_setting(UID, "remind", "")
+        self.assertIn("set:onb:19:00", [b.data for b in e.buttons(r.edit)])
+
+
 class DatabaseTests(unittest.TestCase):
     def test_migrations_idempotent_and_keep_data(self):
         with tempfile.TemporaryDirectory() as d:
@@ -622,7 +702,7 @@ class DatabaseTests(unittest.TestCase):
             e.db.close()
             db = Database(path)
             db.migrate()
-            self.assertEqual(db.schema_version(), 4)
+            self.assertEqual(db.schema_version(), 5)
             self.assertEqual(Repository(db).get_user(UID)["level"], "A2")
 
 

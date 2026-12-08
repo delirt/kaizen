@@ -7,7 +7,7 @@ exact position inside a lesson), so a restart resumes where the user stopped.
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from html import escape as e
 from typing import Any
 
@@ -19,6 +19,9 @@ from services import exercises, srs
 from services.clock import Clock
 from services.ui import Btn, Response, Screen
 
+RETURN_NUDGE_DAYS = 3        # days without a finished lesson before we suggest reminders
+RETURN_NUDGE_COOLDOWN = 7    # ... and at most once per this many days
+REOFFER_AFTER_LESSONS = 3    # second (and last) reminder offer after this many finished lessons
 NOTIFY_TIMES = ["08:00", "12:00", "16:00", "18:00", "19:00", "20:00", "21:00"]
 LEVEL_HINTS = {
     "A1": "только начинаю", "A2": "знаю основы", "B1": "говорю на простые темы",
@@ -131,6 +134,7 @@ class Learning:
             return Response(send=[self.level_screen(onboarding=True)])
         today = self._today(user_id)
         act = self.repo.get_daily(user_id, today)
+        fresh_day = act is None
         if act is None:
             self.repo.abandon_active(user_id, "daily", before_day=today)
             act = self._create_daily(user_id, user, today)
@@ -138,7 +142,11 @@ class Learning:
             note = "Сегодняшний урок уже пройден ✅ Новые слова будут завтра — так работает кайдзен: понемногу, но каждый день."
             return Response(send=[Screen(f"{note}\n\n{texts.DAILY_DONE}", [[Btn("🧠 Дополнительные задания", "m:tasks")]])])
         self.repo.update_user(user_id, state="learning")
-        return Response(send=[self._render(act)])
+        screens = [self._render(act)]
+        nudge = self.return_nudge(user_id) if fresh_day else None
+        if nudge:
+            screens.append(nudge)
+        return Response(send=screens)
 
     def _create_daily(self, user_id: int, user: dict, today) -> dict[str, Any]:
         settings = self.repo.get_settings(user_id)
@@ -434,9 +442,14 @@ class Learning:
                 text = f"{texts.VOCAB_FINISHED}\n\n{text}"
             screens = [Screen(text, [[Btn("🧠 Дополнительные задания", "m:tasks")]])]
             settings = self.repo.get_settings(user_id)
-            if not settings.get("notify_enabled") and not settings.get("notify_prompted"):
-                self.repo.update_settings(user_id, notify_prompted=1)   # offer only once
-                screens.append(self.notify_offer_screen())
+            if not settings.get("notify_enabled"):
+                prompted = settings.get("notify_prompted") or 0
+                if prompted == 0:                                          # first offer: after the first lesson
+                    self.repo.update_settings(user_id, notify_prompted=1)
+                    screens.append(self.notify_offer_screen(user_id))
+                elif prompted == 1 and len(self.repo.completed_days(user_id)) >= REOFFER_AFTER_LESSONS:
+                    self.repo.update_settings(user_id, notify_prompted=2)   # second and last offer
+                    screens.append(self.notify_offer_screen(user_id, reoffer=True))
             return Response(strip=True, send=screens)
         if act["kind"] == "review":
             text = (f"✅ <b>Повторение завершено!</b>\nС первой попытки верно: {st['ok']} из {st['total']}.\n"
@@ -506,12 +519,36 @@ class Learning:
         ]
         return Screen(text, rows)
 
-    def notify_offer_screen(self) -> Screen:
-        """Shown once, right after the first finished lesson: time zone first, then the time."""
-        return self.timezone_screen(
-            "set:onbtz:",
-            "🔔 <b>Хочешь напоминания?</b>\n\nЯ буду напоминать об уроке раз в день, и только если он ещё не пройден. "
-            "Для начала выбери свой часовой пояс (в какой стране или городе ты живёшь):", with_no=True)
+    def notify_offer_screen(self, user_id: int | None = None, reoffer: bool = False) -> Screen:
+        """Reminder offer: time zone first (skipped if already known), then the time."""
+        intro = ("🔔 <b>Ты уже прошёл(а) 3 урока — так держать!</b>\n\nХочешь, буду напоминать об уроке? "
+                 "Так проще не пропускать дни. " if reoffer else
+                 "🔔 <b>Хочешь напоминания?</b>\n\nЯ буду напоминать об уроке раз в день, и только если он ещё не пройден. ")
+        if user_id is not None and self._tz_name(user_id):
+            return self._time_screen(user_id, "set:onb:", [Btn("Не нужно", "set:onb:no")], intro)
+        return self.timezone_screen("set:onbtz:", intro + "Для начала выбери свой часовой пояс "
+                                                          "(в какой стране или городе ты живёшь):", with_no=True)
+
+    def return_nudge(self, user_id: int) -> Screen | None:
+        """For someone who came back after a few days without lessons and has reminders off:
+        offer them once (at most weekly). Never sends anything by itself — only shown when they open the bot."""
+        s = self.repo.get_settings(user_id)
+        if s.get("notify_enabled"):
+            return None
+        days = self.repo.completed_days(user_id)
+        if not days:
+            return None
+        today = self._today(user_id)
+        gap = (today - days[0]).days
+        if gap < RETURN_NUDGE_DAYS:
+            return None
+        last = s.get("return_prompted_date")
+        if last and (today - date.fromisoformat(last)).days < RETURN_NUDGE_COOLDOWN:
+            return None
+        self.repo.update_settings(user_id, return_prompted_date=today.isoformat())
+        return Screen(f"👋 Ты не занимался(ась) уже {gap} дн. Бывает! Хочешь, я буду напоминать об уроке? "
+                      "Напишу только в выбранное тобой время и только если урок не пройден.",
+                      [[Btn("🔔 Да, напоминай", "set:remind:")], [Btn("Не сейчас", "set:onb:no")]])
 
     def timezone_screen(self, callback_prefix: str, text: str, with_no: bool = False) -> Screen:
         btns = [Btn(self.tz_label(name), f"{callback_prefix}{name}") for name, _ in TIMEZONES]
@@ -519,13 +556,15 @@ class Learning:
         rows.append([Btn("Не нужно", "set:onb:no")] if with_no else [Btn("⬅️ Назад", "set:home:")])
         return Screen(text, rows)
 
-    def _time_screen(self, user_id: int, callback_prefix: str, back: list[Btn]) -> Screen:
+    def _time_screen(self, user_id: int, callback_prefix: str, back: list[Btn], intro: str = "") -> Screen:
         label = self.tz_label(self._tz_name(user_id))
         rows = [[Btn(t, f"{callback_prefix}{t}") for t in NOTIFY_TIMES[i:i + 3]] for i in range(0, len(NOTIFY_TIMES), 3)]
         rows.append(back)
-        return Screen(f"⏰ Во сколько напоминать об уроке?\n🌍 Часовой пояс: <b>{e(label)}</b>", rows)
+        return Screen(f"{intro}⏰ Во сколько напоминать об уроке?\n🌍 Часовой пояс: <b>{e(label)}</b>", rows)
 
     def handle_setting(self, user_id: int, key: str, value: str) -> Response:
+        if key == "remind":                                   # «Да, напоминай» after a break
+            return Response(edit=self.notify_offer_screen(user_id))
         if key == "tzmenu":
             return Response(edit=self.timezone_screen("set:tz:", "🌍 Выбери свой часовой пояс — по нему бот считает "
                                                                  "новый день и время напоминаний:"))

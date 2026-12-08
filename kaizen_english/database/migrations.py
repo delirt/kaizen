@@ -90,4 +90,11 @@ MIGRATIONS: list[tuple[int, str]] = [
         ALTER TABLE user_settings ADD COLUMN timezone TEXT;
         """,
     ),
+    (
+        5,
+        """
+        -- Last day we suggested reminders to a user who came back after a break (at most once a week).
+        ALTER TABLE user_settings ADD COLUMN return_prompted_date TEXT;
+        """,
+    ),
 ]

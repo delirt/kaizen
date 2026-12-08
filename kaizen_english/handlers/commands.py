@@ -31,7 +31,10 @@ def _touch(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = _touch(update, context)
-    await deliver(update, context, Response(send=[get_learning(context).start_screen(uid)]))
+    learning = get_learning(context)
+    screens = [learning.start_screen(uid)]
+    nudge = learning.return_nudge(uid)
+    await deliver(update, context, Response(send=screens + ([nudge] if nudge else [])))
 
 
 async def today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -110,7 +113,9 @@ async def any_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 except Exception:  # noqa: BLE001 - e.g. owner never started the bot
                     pass
             return
-    await deliver(update, context, Response(send=[get_learning(context).home_screen(uid, texts.UNKNOWN_TEXT)]))
+    screens = [learning.home_screen(uid, texts.UNKNOWN_TEXT)]
+    nudge = learning.return_nudge(uid)
+    await deliver(update, context, Response(send=screens + ([nudge] if nudge else [])))
 
 
 def register(app: Application) -> None:
