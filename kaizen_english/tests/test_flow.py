@@ -534,6 +534,34 @@ class FeedbackStatsTests(unittest.TestCase):
         self.assertIn("User (@u)", listing)                                  # the OWNER sees who wrote it
         self.assertNotIn(str(UID), listing)                                  # but never raw Telegram ids
 
+    def test_admin_deletes_feedback_with_confirmation(self):
+        e = self.e
+        e.L.ensure_user(1, "owner", "Owner")                                # admin id from the test config
+        e.L.handle_feedback(UID, "5")
+        e.L.handle_feedback(UID, "3")
+        ids = [r["id"] for r in e.repo.recent_feedback(10)]
+        buttons = [b.data for b in e.buttons(e.L.feedbacks_screen())]
+        self.assertEqual(buttons, [f"fbd:{i}" for i in ids])
+        ask = e.L.handle_feedback_delete(1, ids[0], False)                 # first tap only asks
+        self.assertEqual(len(e.repo.recent_feedback(10)), 2)
+        self.assertIn(f"fbd:{ids[0]}:y", [b.data for b in e.buttons(ask.edit)])
+        cancel = e.L.handle_feedback_delete(1, 0, True)                    # «Отмена»
+        self.assertEqual(len(e.repo.recent_feedback(10)), 2)
+        self.assertIn("Последние отзывы", cancel.edit.text)
+        done = e.L.handle_feedback_delete(1, ids[0], True)
+        self.assertEqual([r["id"] for r in e.repo.recent_feedback(10)], ids[1:])
+        self.assertIn("удалён", done.edit.text)
+        e.L.handle_feedback_delete(1, ids[1], True)
+        self.assertEqual(e.L.feedbacks_screen().text, "Отзывов пока нет.")
+
+    def test_non_admin_cannot_delete_feedback(self):
+        e = self.e
+        e.L.handle_feedback(UID, "4")
+        e.L.ensure_user(7, "x", "Other")
+        r = e.L.handle_feedback_delete(7, e.repo.recent_feedback(1)[0]["id"], True)
+        self.assertTrue(r.toast_alert)
+        self.assertEqual(len(e.repo.recent_feedback(10)), 1)
+
     def test_feedback_skip_and_expiry(self):
         e = self.e
         e.L.handle_feedback(UID, "3")

@@ -196,6 +196,9 @@ class Repository:
                FROM feedback f JOIN users u ON u.user_id = f.user_id
                ORDER BY f.id DESC LIMIT ?""", (limit,))
 
+    def delete_feedback(self, feedback_id: int) -> bool:
+        return self.db.execute("DELETE FROM feedback WHERE id=?", (feedback_id,)).rowcount > 0
+
     def overall_stats(self, today: date, week_start: date) -> dict[str, Any]:
         """Aggregated numbers for the bot owner (no personal data)."""
         d = self.db

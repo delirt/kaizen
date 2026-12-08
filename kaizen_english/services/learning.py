@@ -721,7 +721,7 @@ class Learning:
         return Screen("\n".join(lines))
 
     def feedbacks_screen(self, limit: int = 15) -> Screen:
-        """Owner-only list: who left which rating/text, and whether the text may be quoted publicly."""
+        """Owner-only list: who left which rating/text, whether the text may be quoted; a button deletes a review."""
         rows = self.repo.recent_feedback(limit)
         if not rows:
             return Screen("Отзывов пока нет.")
@@ -731,6 +731,22 @@ class Learning:
             if r["text"] is None:
                 mark = "только оценка"
             body = f"\n{e(r['text'])}" if r["text"] else ""
-            parts.append(f"{r['rating']} ⭐ · {self._author(r['first_name'], r['username'])} · "
+            parts.append(f"<b>№{r['id']}</b> · {r['rating']} ⭐ · {self._author(r['first_name'], r['username'])} · "
                          f"{r['created_at'][:10]} · {mark}{body}\n")
-        return Screen("\n".join(parts))
+        parts.append("Чтобы удалить отзыв, нажми кнопку с его номером 👇")
+        buttons = [Btn(f"🗑 №{r['id']}", f"fbd:{r['id']}") for r in rows]
+        return Screen("\n".join(parts), [buttons[i:i + 3] for i in range(0, len(buttons), 3)])
+
+    def handle_feedback_delete(self, user_id: int, feedback_id: int, confirmed: bool) -> Response:
+        """Owner-only: delete one review (asks for confirmation first)."""
+        if not self.is_admin(user_id):
+            return Response(toast="Это действие доступно только владельцу бота.", toast_alert=True)
+        if not confirmed:
+            return Response(edit=Screen(f"Удалить отзыв №{feedback_id}? Это нельзя отменить.",
+                                        [[Btn("🗑 Да, удалить", f"fbd:{feedback_id}:y"),
+                                          Btn("Отмена", "fbd:0:y")]]))
+        deleted = self.repo.delete_feedback(feedback_id) if feedback_id else False   # id 0 = «Отмена»: just the list
+        screen = self.feedbacks_screen()
+        if deleted:
+            screen = Screen(f"🗑 Отзыв №{feedback_id} удалён.\n\n{screen.text}", screen.rows)
+        return Response(edit=screen)
