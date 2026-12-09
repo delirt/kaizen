@@ -159,13 +159,13 @@ class Learning:
         items: list[dict] = []
         used: list[str] = []
         for wid in new_ids:
-            t = exercises.choose_type(self.rng, None, used)
+            t = exercises.choose_type(self.rng, None, used, content.get_word(wid))
             used.append(t)
-            items.append({"kind": "new", "word": wid, "ex_type": t})
+            items.append({"kind": "new", "word": wid, "ex_type": t, "v": 0})
         for r in due:
-            t = exercises.choose_type(self.rng, last.get(r["word_id"]), used)
+            t = exercises.choose_type(self.rng, last.get(r["word_id"]), used, content.get_word(r["word_id"]))
             used = used[-(len(exercises.EX_TYPES) - 1):] + [t]
-            items.append({"kind": "review", "word": r["word_id"], "ex_type": t})
+            items.append({"kind": "review", "word": r["word_id"], "ex_type": t, "v": self._seen(r)})
 
         state = self._new_state(items)
         state["vocab_finished"] = len(new_ids) < target
@@ -207,9 +207,9 @@ class Learning:
         items = []
         used: list[str] = []
         for r in due:
-            t = exercises.choose_type(self.rng, r["last_ex_type"], used)
+            t = exercises.choose_type(self.rng, r["last_ex_type"], used, content.get_word(r["word_id"]))
             used = used[-(len(exercises.EX_TYPES) - 1):] + [t]
-            items.append({"kind": "review", "word": r["word_id"], "ex_type": t})
+            items.append({"kind": "review", "word": r["word_id"], "ex_type": t, "v": self._seen(r)})
         act_id = self.repo.create_activity(user_id, "review", today, self._new_state(items))
         return Response(send=[self._render(self.repo.get_activity(act_id))])  # type: ignore[arg-type]
 
@@ -253,7 +253,7 @@ class Learning:
 
         def add(row: dict) -> bool:
             wid = row["word_id"]
-            free = [t for t in exercises.EX_TYPES if (wid, t) not in used_pairs]
+            free = [t for t in exercises.types_for(content.get_word(wid)) if (wid, t) not in used_pairs]
             if not free:
                 return False
             preferred = [t for t in free if t != row["last_ex_type"]] or free
@@ -261,7 +261,7 @@ class Learning:
             t = self.rng.choice(fresh)
             used_pairs.add((wid, t))
             used_types[:] = used_types[-(len(exercises.EX_TYPES) - 1):] + [t]
-            items.append({"kind": "extra", "word": wid, "ex_type": t})
+            items.append({"kind": "extra", "word": wid, "ex_type": t, "v": self._seen(row) + len(items)})
             return True
 
         for row in picked:
@@ -271,6 +271,11 @@ class Learning:
                 break
         self.rng.shuffle(items)
         return items
+
+    @staticmethod
+    def _seen(row: dict | None) -> int:
+        """How many times this user has answered the word: used to rotate sentence variants."""
+        return (row["correct_count"] + row["incorrect_count"]) if row else 0
 
     # ====================================================================== activity engine
     @staticmethod
@@ -289,7 +294,8 @@ class Learning:
 
     def _prepare_exercise(self, state: dict) -> None:
         item = state["items"][state["pos"]]
-        state["ex"] = exercises.build_exercise(content.get_word(item["word"]), item["ex_type"], self.rng)
+        state["ex"] = exercises.build_exercise(content.get_word(item["word"]), item["ex_type"], self.rng,
+                                               item.get("v"))
 
     def _commit(self, act: dict, state: dict, status: str = "active") -> None:
         act["rev"] += 1
@@ -416,7 +422,8 @@ class Learning:
             asked = {i["word"] for i in st["items"] if i["kind"] == "retry"}
             if kind == "review" and not correct and wid not in asked:
                 st["items"].append({"kind": "retry", "word": wid,
-                                    "ex_type": exercises.choose_type(self.rng, ex_type, [])})
+                                    "ex_type": exercises.choose_type(self.rng, ex_type, [], content.get_word(wid)),
+                                    "v": self._seen(rec) + 1})
 
     def _advance(self, user_id: int, act: dict) -> Response:
         st = act["state"]

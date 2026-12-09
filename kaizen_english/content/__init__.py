@@ -1,6 +1,7 @@
 """Vocabulary access layer: validation + lookup helpers."""
 from __future__ import annotations
 
+from content.tasks import MORE_CLOZES, MORE_CONTEXTS
 from content.words import WORDS
 
 LEVELS = ["A1", "A2", "B1", "B2", "C1", "C2"]
@@ -34,7 +35,23 @@ def validate(words: list[dict]) -> None:
             raise ValueError(f"{w['id']}: a distractor equals the correct answer")
 
 
+def attach_variants(words: list[dict]) -> None:
+    """Join the extra task variants (content/tasks.py) to each word: word["clozes"], word["contexts"]."""
+    ids = {w["id"] for w in words}
+    for name, extra in (("MORE_CLOZES", MORE_CLOZES), ("MORE_CONTEXTS", MORE_CONTEXTS)):
+        unknown = set(extra) - ids
+        if unknown:
+            raise ValueError(f"{name}: unknown word ids {sorted(unknown)}")
+    for w in words:
+        w["clozes"] = [w["cloze"]] + ([MORE_CLOZES[w["id"]]] if w["id"] in MORE_CLOZES else [])
+        w["contexts"] = [w["context"]] + ([MORE_CONTEXTS[w["id"]]] if w["id"] in MORE_CONTEXTS else [])
+        for c in w["clozes"]:
+            if "___" not in c:
+                raise ValueError(f"{w['id']}: cloze needs a ___ blank: {c!r}")
+
+
 validate(WORDS)
+attach_variants(WORDS)
 BY_ID: dict[str, dict] = {w["id"]: w for w in WORDS}
 
 

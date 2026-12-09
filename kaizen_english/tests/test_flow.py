@@ -3,6 +3,7 @@
 Run from the kaizen_english folder:   python -m unittest discover -s tests -v
 """
 import os
+import re
 import random
 import sys
 import tempfile
@@ -130,7 +131,7 @@ class VocabularyTests(unittest.TestCase):
         rng = random.Random(0)
         positions = set()
         for w in content.WORDS:
-            for t in exercises.EX_TYPES:
+            for t in exercises.types_for(w):
                 ex = exercises.build_exercise(w, t, rng)
                 self.assertEqual(len(ex["options"]), 4)
                 self.assertEqual(len(set(ex["options"])), 4)
@@ -138,6 +139,41 @@ class VocabularyTests(unittest.TestCase):
                 self.assertEqual(ex["options"][ex["answer"]], right)
                 positions.add(ex["answer"])
         self.assertEqual(positions, {0, 1, 2, 3})
+
+    def test_task_texts_are_clean(self):
+        """Gap-fill sentences and situations must not give the answer away."""
+        for w in content.WORDS:
+            options = [w["word"]] + w["distractors_en"]
+            self.assertGreaterEqual(len(w["clozes"]), 2, w["id"])
+            self.assertGreaterEqual(len(w["contexts"]), 2, w["id"])
+            self.assertEqual(len(set(w["clozes"])), len(w["clozes"]))
+            for c in w["clozes"]:
+                self.assertEqual(c.count("___"), 1, c)
+                self.assertNotRegex(c, rf"(?i)\b{w['word']}", c)                       # the answer is not in the text
+                m = re.search(r"\b(a|an)\s+___", c)
+                if m:                                                                 # «a ___»/«an ___» must not reveal it
+                    self.assertTrue(all((o[0] in "aeiou") == (m.group(1) == "an") for o in options), c)
+            for c in w["contexts"]:
+                self.assertNotRegex(c, rf"(?i)\b{w['word']}\b", c)
+            blanked = exercises.blanked_example(w)
+            if blanked:
+                self.assertEqual(blanked.count("___"), 1)
+        self.assertGreaterEqual(len([w for w in content.WORDS if exercises.blanked_example(w)]), 40)
+
+    def test_new_exercise_types_and_variants(self):
+        w = content.BY_ID["improve"]
+        rng = random.Random(0)
+        d = exercises.build_exercise(w, "definition", rng)
+        self.assertIn(w["definition"], d["prompt"])
+        s = exercises.build_exercise(w, "sentence", rng)
+        self.assertIn("___", s["prompt"])
+        self.assertIn(w["example_ru"], s["prompt"])
+        prompts = {exercises.build_exercise(w, "cloze", rng, variant=v)["prompt"] for v in range(len(w["clozes"]))}
+        self.assertEqual(len(prompts), len(w["clozes"]))                              # variants rotate
+        for t in ("translation", "ru_en"):                                            # these vary too
+            self.assertEqual(len({exercises.build_exercise(w, t, rng, variant=v)["prompt"] for v in (0, 1)}), 2)
+        self.assertNotIn("definition", exercises.types_for(content.BY_ID["friend"]))  # A1: no English definitions
+        self.assertNotIn("sentence", exercises.types_for(content.BY_ID["mistake"]))   # only inflected form in example
 
 
 class SrsTests(unittest.TestCase):
