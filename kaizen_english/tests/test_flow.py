@@ -158,7 +158,8 @@ class VocabularyTests(unittest.TestCase):
             blanked = exercises.blanked_example(w)
             if blanked:
                 self.assertEqual(blanked.count("___"), 1)
-        self.assertGreaterEqual(len([w for w in content.WORDS if exercises.blanked_example(w)]), 40)
+                self.assertNotIn(blanked.strip(), [c.strip() for c in w["clozes"]], w["id"])   # no same task twice
+        self.assertGreaterEqual(len([w for w in content.WORDS if exercises.blanked_example(w)]), 60)
 
     def test_new_exercise_types_and_variants(self):
         w = content.BY_ID["improve"]
